@@ -1,68 +1,74 @@
 # Nyxilum Chat
 
-Живий груповий чат у браузері, написаний **повністю на
-[NyxilumLang](https://github.com/Faneraiy14/NyxilumLang)** — власній мові
-програмування з компілятором у байткод і стековою VM. Жодної зовнішньої
-бібліотеки під капотом — лише `httpServer`+WebSocket і `dbOpen` зі
-стандартної бібліотеки самої мови.
+*[Українською](README.uk.md)*
 
-Флагманський проєкт екосистеми Nyxilum #3: доводить, що мова тягне не
-лише запит-відповідь (як [Nyxilum Paste](https://github.com/Faneraiy14/nyxilum-paste))
-і не лише push в одного глядача (як
+A live group chat in the browser, written **entirely in
+[NyxilumLang](https://github.com/Faneraiy14/NyxilumLang)** — a
+homegrown programming language with a bytecode compiler and a
+stack-based VM. No external libraries under the hood — just
+`httpServer`+WebSocket and `dbOpen` from the language's own standard
+library.
+
+Flagship project #3 of the Nyxilum ecosystem: it proves the language
+can handle not just request-response (like
+[Nyxilum Paste](https://github.com/Faneraiy14/nyxilum-paste)) and not
+just push to a single viewer (like
 [Nyxilum Control Center](https://github.com/Faneraiy14/nyxilum-control-center)),
-а справжнє розсилання одне-до-багатьох у реальному часі.
+but real one-to-many real-time broadcasting.
 
-## Чому це не тривіальний повтор
+## Why this isn't a trivial rehash
 
-Кожне WebSocket-з'єднання в `httpServer` — окремий потік зі СВОЄЮ копією
-глобальних змінних (той самий механізм, що й `spawn()`). Звичайний
-глобальний масив "підключені клієнти" тут не спрацював би — мутації в
-одному потоці не видно в іншому.
+Every WebSocket connection in `httpServer` is a separate thread with
+ITS OWN copy of the global variables (the same mechanism `spawn()`
+uses). A plain global "connected clients" array wouldn't work here —
+mutations on one thread aren't visible on another.
 
-Рішення: [NyxilumDb](https://github.com/Faneraiy14/NyxilumDb) — це
-handle, не копіюється між потоками (лишається СПРАВДІ спільним, і
-потокобезпечна зсередини). Усі повідомлення пишуться в неї єдиним
-журналом (ключ = timestamp + випадковий "хвіст" для унікальності без
-спільного лічильника й гонки даних), а кожне з'єднання само опитує базу
-раз на 300мс і досилає клієнту лише те, чого він ще не бачив. Той самий
-трюк, що й `wsLiveHandler` у Control Center, лише узагальнений із "одне
-значення" на "журнал усіх повідомлень" — і тому дійсно розсилає всім
-підключеним, а не лише одному глядачу.
+The solution: [NyxilumDb](https://github.com/Faneraiy14/NyxilumDb) — a
+handle that isn't copied between threads (it stays TRULY shared, and is
+thread-safe internally). All messages are written to it as a single
+log (key = timestamp plus a random "tail" for uniqueness without a
+shared counter or a data race), and each connection polls the database
+itself once every 300ms and forwards to the client only what it hasn't
+seen yet. The same trick as `wsLiveHandler` in Control Center, just
+generalized from "one value" to "a log of all messages" — which is why
+it really does broadcast to everyone connected, not just one viewer.
 
-Перевірено живим тестом на двох одночасних WebSocket-клієнтах (Node.js):
-повідомлення від клієнта A справді доходить до B, і клієнт, що
-підключився пізніше, одразу бачить історію.
+Verified with a live test on two simultaneous WebSocket clients
+(Node.js): a message from client A really does reach B, and a client
+that connects later immediately sees the history.
 
-## Запуск
+## Running it
 
-Потрібен зібраний [NyxilumNode](https://github.com/Faneraiy14/NyxilumNode) (`nx`):
+Requires a built [NyxilumNode](https://github.com/Faneraiy14/NyxilumNode) (`nx`):
 
 ```bash
 nx main.nx
 ```
 
-За замовчуванням — порт 8090, дані в `./data`. Порт налаштовується:
+Port 8090 by default, data in `./data`. The port is configurable:
 
 ```bash
 PORT=3000 nx main.nx
 ```
 
-Відкрий `http://localhost:8090` у кількох вкладках браузера — повідомлення
-з одної одразу з'являються в решті.
+Open `http://localhost:8090` in several browser tabs — messages from
+one appear instantly in the rest.
 
-## Архітектура
+## Architecture
 
-Один файл (`main.nx`):
+A single file (`main.nx`):
 
-- `chatHtml()` — сторінка з полем вводу й списком повідомлень, WS-клієнт на
-  чистому JS (`WebSocket`, без бібліотек)
-- `wsChatHandler(ws, req)` — серце застосунку: приймає повідомлення від
-  свого клієнта (`wsReceive` з тайм-аутом — одночасно й такт опитування, і
-  живий детектор розриву з'єднання), пише в базу, розсилає новини
-- Отримані повідомлення вставляються через `textContent`, не `innerHTML` —
-  захист від stored XSS без ручного екранування
-- `trimHistory()` — журнал не росте нескінченно (ліміт 200 повідомлень)
+- `chatHtml()` — the page with the input field and message list, a WS
+  client in plain JS (`WebSocket`, no libraries)
+- `wsChatHandler(ws, req)` — the heart of the app: receives messages
+  from its own client (`wsReceive` with a timeout — doubling as both
+  the polling tick and a live disconnect detector), writes to the
+  database, broadcasts updates
+- Received messages are inserted via `textContent`, not `innerHTML` —
+  protection against stored XSS with no manual escaping
+- `trimHistory()` — the log doesn't grow forever (capped at 200
+  messages)
 
-## Ліцензія
+## License
 
 MIT — Faneraiy14.
