@@ -1,0 +1,169 @@
+// ============================================================
+// Nyxilum Chat — флагманський проєкт екосистеми #3: живий груповий чат
+// у браузері, повністю на NyxilumLang.
+//
+// Чому це не повтор nyxilum-control-center: там WS-канал односпрямований
+// (сервер -> ОДИН споглядач) і опитує ОДНЕ значення ("latest") в базі.
+// Тут потрібне СПРАВЖНЄ розсилання одне-до-багатьох: повідомлення від
+// клієнта A має дійти до B, C, D... одночасно. Кожне WS-з'єднання -
+// окремий потік зі СВОЄЮ копією глобальних змінних (як у spawn()) - тому
+// звичайний спільний масив "підключені клієнти" тут не спрацював би.
+// Рішення: NyxilumDb - це handle, не копіюється між потоками (лишається
+// СПРАВДІ спільним, і сама вона потокобезпечна зсередини) - усі
+// повідомлення пишуться в неї єдиним журналом, а кожне з'єднання само
+// опитує базу й досилає клієнту лише те, чого він ще не бачив.
+// ============================================================
+
+var DB = null
+var HISTORY_LIMIT = 200 // не даємо журналу рости нескінченно
+
+func padLeft(s, width) {
+    while (len(s) < width) {
+        s = "0" + s
+    }
+    return s
+}
+
+// Ключ повідомлення - "msg:" + 11-значний timestamp + 6-значне випадкове
+// число, обидва з нулями зліва. Випадковий "хвіст" — не для секретності,
+// а щоб два повідомлення в ту саму секунду від різних клієнтів не
+// перезаписали одне одного (лічильник із СПІЛЬНИМ "наступний id" мав би
+// ту саму race condition, що глобальний масив - див. коментар вище).
+func newMessageKey() {
+    var t = padLeft(toString(toInt(timestamp())), 11)
+    var r = padLeft(toString(randomInt(0, 999999)), 6)
+    return "msg:" + t + r
+}
+
+// Числова частина ключа (після "msg:") - для сортування/порівняння
+// ЧИСЛАМИ, не рядками (порівняння рядків "<"/">" в NyxilumLang не
+// підходить для sort() - перевірено окремо, компаратор мусить повертати
+// число, а не bool/сам результат порівняння).
+func keyNum(key) {
+    return toDouble(substring(key, 4, len(key) - 4))
+}
+
+func compareKeys(a, b) {
+    return keyNum(a) - keyNum(b)
+}
+
+func sortedMessageKeys() {
+    var keys = dbKeys(DB, "msg:")
+    return sort(keys, compareKeys)
+}
+
+// Тримає журнал не довшим за HISTORY_LIMIT - викликається після кожного
+// нового повідомлення, а не за таймером, щоб не заводити ще один потік
+// лише заради прибирання.
+func trimHistory() {
+    var keys = sortedMessageKeys()
+    var excess = len(keys) - HISTORY_LIMIT
+    var i = 0
+    while (i < excess) {
+        dbDelete(DB, keys[i])
+        i = i + 1
+    }
+}
+
+// Кожне WS-з'єднання - окремий потік/VM (httpServer.wsHandler). wsReceive
+// з тайм-аутом тут відіграє ПОДВІЙНУ роль (той самий трюк, що в
+// nyxilum-control-center): і такт опитування бази на нові повідомлення, і
+// живий детектор розриву - close-фрейм від браузера кидає виняток тут
+// одразу, а не лишає потік крутитись вічно після того, як клієнта вже
+// нема.
+func wsChatHandler(ws, req) {
+    print("[ws] нове з'єднання")
+    var lastSeenNum = 0.0
+    try {
+        while (true) {
+            var incoming = wsReceive(ws, 300)
+            if (incoming != null && trim(incoming) != "") {
+                dbSet(DB, newMessageKey(), incoming)
+                trimHistory()
+            }
+
+            var keys = sortedMessageKeys()
+            var i = 0
+            while (i < len(keys)) {
+                var num = keyNum(keys[i])
+                if (num > lastSeenNum) {
+                    wsSend(ws, dbGet(DB, keys[i]))
+                    lastSeenNum = num
+                }
+                i = i + 1
+            }
+        }
+    } catch (e) {
+        // NyxilumLang не має finally - єдиний вихід із while(true) вище це
+        // кинутий виняток (розірваний сокет), тож це і є єдине місце, де
+        // з'єднання справді завершується.
+        print("[ws] з'єднання завершено: " + e)
+        wsClose(ws)
+    }
+}
+
+func chatHtml() {
+    var html = "<!DOCTYPE html><html lang='uk'><head><meta charset='utf-8'>" +
+        "<title>Nyxilum Chat</title>" +
+        "<style>" +
+        "body{background:#0d1117;color:#e6edf3;font-family:sans-serif;margin:0;display:flex;flex-direction:column;height:100vh}" +
+        "#log{flex:1;overflow-y:auto;padding:16px}" +
+        ".msg{margin-bottom:6px;word-wrap:break-word}" +
+        "#bar{display:flex;padding:10px;background:#161b22;border-top:1px solid #30363d}" +
+        "#text{flex:1;padding:8px;border-radius:6px;border:1px solid #30363d;background:#0d1117;color:#e6edf3}" +
+        "button{margin-left:8px;padding:8px 16px;border-radius:6px;border:none;background:#238636;color:white;cursor:pointer}" +
+        "#status{padding:6px 16px;font-size:12px;color:#8b949e}" +
+        "</style></head><body>" +
+        "<div id='status'>З'єднання...</div>" +
+        "<div id='log'></div>" +
+        "<div id='bar'><input id='text' placeholder='Повідомлення...' autofocus><button onclick='send()'>Надіслати</button></div>" +
+        "<script>" +
+        "var name = prompt('Твоє ім\\'я:', 'Гість') || 'Гість';" +
+        "var log = document.getElementById('log');" +
+        "var status = document.getElementById('status');" +
+        "var ws = new WebSocket('ws://' + location.host + '/live');" +
+        "ws.onopen = function() { status.textContent = 'Онлайн як ' + name; };" +
+        "ws.onclose = function() { status.textContent = 'З\\'єднання закрито'; };" +
+        "ws.onmessage = function(e) {" +
+        "  var div = document.createElement('div');" +
+        "  div.className = 'msg';" +
+        "  div.textContent = e.data;" +
+        "  log.appendChild(div);" +
+        "  log.scrollTop = log.scrollHeight;" +
+        "};" +
+        "function send() {" +
+        "  var input = document.getElementById('text');" +
+        "  var text = input.value.trim();" +
+        "  if (!text) return;" +
+        "  ws.send(name + ': ' + text);" +
+        "  input.value = '';" +
+        "}" +
+        "document.getElementById('text').addEventListener('keydown', function(e) {" +
+        "  if (e.key === 'Enter') send();" +
+        "});" +
+        "</script></body></html>"
+    return html
+}
+
+func httpHandler(req) {
+    var m = newMap()
+    mapSet(m, "status", 200)
+    mapSet(m, "body", chatHtml())
+    mapSet(m, "contentType", "text/html; charset=utf-8")
+    return m
+}
+
+func main() {
+    DB = dbOpen("data/chat.db")
+
+    var portStr = osEnv("PORT")
+    var port = 8090
+    if (portStr != null && len(portStr) > 0) {
+        port = toInt(portStr)
+    }
+
+    print("[Nyxilum Chat] http://localhost:" + toString(port))
+    httpServer(port, httpHandler, wsChatHandler)
+}
+
+main()
