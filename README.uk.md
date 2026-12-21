@@ -8,6 +8,8 @@
 бібліотеки під капотом — лише `httpServer`+WebSocket і `dbOpen` зі
 стандартної бібліотеки самої мови.
 
+Частина [Nyxilum](https://github.com/Faneraiy14/portfolio/blob/main/NYXILUM.uk.md) — мого особистого бренду програм.
+
 Флагманський проєкт екосистеми Nyxilum #3: доводить, що мова тягне не
 лише запит-відповідь (як [Nyxilum Paste](https://github.com/Faneraiy14/nyxilum-paste))
 і не лише push в одного глядача (як
