@@ -9,6 +9,8 @@ stack-based VM. No external libraries under the hood — just
 `httpServer`+WebSocket and `dbOpen` from the language's own standard
 library.
 
+Part of [Nyxilum](https://github.com/Faneraiy14/portfolio/blob/main/NYXILUM.md), my personal software brand.
+
 Flagship project #3 of the Nyxilum ecosystem: it proves the language
 can handle not just request-response (like
 [Nyxilum Paste](https://github.com/Faneraiy14/nyxilum-paste)) and not
